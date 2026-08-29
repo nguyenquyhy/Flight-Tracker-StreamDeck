@@ -2,6 +2,7 @@
 using FlightStreamDeck.SimConnectFSX;
 using Microsoft.Extensions.Logging;
 using System;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.Runtime.InteropServices;
@@ -96,6 +97,9 @@ namespace FlightStreamDeck.AddOn
 
         private async Task InitializeSimConnectAsync(SimConnectFlightConnector simConnect)
         {
+            var retryDelay = new ConnectionRetryDelay(TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(60));
+            FlightSimulatorProcessInstance? activeSimulatorInstance = null;
+
             try
             {
                 myNotifyIcon.Icon = new Icon("Images/button@2x.ico");
@@ -106,13 +110,23 @@ namespace FlightStreamDeck.AddOn
             }
             while (true)
             {
+                var simulatorInstance = GetFlightSimulatorProcessInstance();
+
                 // A failed SimConnect_Open leaks native Event handles in the
                 // installed SimConnect runtime. Do not call it repeatedly while
                 // no supported Flight Simulator process is running.
-                if (!IsFlightSimulatorRunning())
+                if (simulatorInstance == null)
                 {
+                    activeSimulatorInstance = null;
+                    retryDelay.Reset();
                     await Task.Delay(5000).ConfigureAwait(true);
                     continue;
+                }
+
+                if (activeSimulatorInstance == null || activeSimulatorInstance.Value != simulatorInstance.Value)
+                {
+                    activeSimulatorInstance = simulatorInstance;
+                    retryDelay.Reset();
                 }
 
                 try
@@ -134,22 +148,38 @@ namespace FlightStreamDeck.AddOn
                 catch (COMException ex)
                 {
                     logger.LogTrace(ex, "SimConnect error.");
-                    await Task.Delay(5000).ConfigureAwait(true);
+                    await Task.Delay(retryDelay.GetDelayAfterFailure()).ConfigureAwait(true);
                 }
             }
         }
 
-        private static bool IsFlightSimulatorRunning()
+        private static FlightSimulatorProcessInstance? GetFlightSimulatorProcessInstance()
         {
-            return IsProcessRunning("FlightSimulator") || IsProcessRunning("FlightSimulator2024");
+            return GetProcessInstance("FlightSimulator") ?? GetProcessInstance("FlightSimulator2024");
         }
 
-        private static bool IsProcessRunning(string processName)
+        private static FlightSimulatorProcessInstance? GetProcessInstance(string processName)
         {
             var processes = Process.GetProcessesByName(processName);
             try
             {
-                return processes.Length > 0;
+                foreach (var process in processes)
+                {
+                    try
+                    {
+                        return new FlightSimulatorProcessInstance(processName, process.Id, process.StartTime.ToUniversalTime());
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        // The process exited while it was being inspected.
+                    }
+                    catch (Win32Exception)
+                    {
+                        // Process details were inaccessible; try another instance.
+                    }
+                }
+
+                return null;
             }
             finally
             {
@@ -159,6 +189,8 @@ namespace FlightStreamDeck.AddOn
                 }
             }
         }
+
+        private readonly record struct FlightSimulatorProcessInstance(string ProcessName, int ProcessId, DateTime StartTimeUtc);
 
         private void SimConnect_Closed(object? sender, EventArgs e)
         {
