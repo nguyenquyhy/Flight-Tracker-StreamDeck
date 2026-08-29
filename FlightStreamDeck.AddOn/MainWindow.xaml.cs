@@ -106,6 +106,15 @@ namespace FlightStreamDeck.AddOn
             }
             while (true)
             {
+                // A failed SimConnect_Open leaks native Event handles in the
+                // installed SimConnect runtime. Do not call it repeatedly while
+                // no supported Flight Simulator process is running.
+                if (!IsFlightSimulatorRunning())
+                {
+                    await Task.Delay(5000).ConfigureAwait(true);
+                    continue;
+                }
+
                 try
                 {
                     simConnect.Initialize(Handle);
@@ -126,6 +135,27 @@ namespace FlightStreamDeck.AddOn
                 {
                     logger.LogTrace(ex, "SimConnect error.");
                     await Task.Delay(5000).ConfigureAwait(true);
+                }
+            }
+        }
+
+        private static bool IsFlightSimulatorRunning()
+        {
+            return IsProcessRunning("FlightSimulator") || IsProcessRunning("FlightSimulator2024");
+        }
+
+        private static bool IsProcessRunning(string processName)
+        {
+            var processes = Process.GetProcessesByName(processName);
+            try
+            {
+                return processes.Length > 0;
+            }
+            finally
+            {
+                foreach (var process in processes)
+                {
+                    process.Dispose();
                 }
             }
         }
